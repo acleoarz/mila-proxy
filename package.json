@@ -1,0 +1,16 @@
+{
+  "name": "mila-proxy",
+  "version": "1.0.0",
+  "description": "Прокси-сервер MilaCLI — держит API-ключ провайдера на сервере, не отдаёт его CLI-клиентам. Доступ проверяется лицензионным ключом MilaCLI+ (Ed25519, та же схема, что в license.js).",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
