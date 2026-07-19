@@ -9,9 +9,11 @@
 // пересылает запрос дальше.
 //
 // Переменные окружения (задаются в панели Render → Environment):
-//   PROVIDER_BASE_URL   — куда реально пересылать запросы (например https://aihub.071129.xyz/v1)
-//   PROVIDER_API_KEY    — твой настоящий ключ провайдера (СЕКРЕТ, не публикуется нигде)
-//   PORT                — порт (Render подставляет сам, локально можно не задавать)
+//   PROVIDER_BASE_URL          — куда реально пересылать запросы (например https://aihub.071129.xyz/v1)
+//   PROVIDER_API_KEY           — твой настоящий ключ провайдера (СЕКРЕТ, не публикуется нигде)
+//   MILA_LICENSE_PRIVATE_KEY   — приватный ключ для подписи лицензий MilaCLI+ (СЕКРЕТ)
+//   ADMIN_SECRET_KEY            — твой личный пароль для вызова /issue-key (СЕКРЕТ, придумай сам, например длинная случайная строка)
+//   PORT                        — порт (Render подставляет сам, локально можно не задавать)
 
 import express from 'express';
 import crypto from 'node:crypto';
@@ -21,6 +23,8 @@ app.use(express.json({ limit: '10mb' }));
 
 const PROVIDER_BASE_URL = process.env.PROVIDER_BASE_URL;
 const PROVIDER_API_KEY = process.env.PROVIDER_API_KEY;
+const MILA_LICENSE_PRIVATE_KEY = process.env.MILA_LICENSE_PRIVATE_KEY;
+const ADMIN_SECRET_KEY = process.env.ADMIN_SECRET_KEY;
 const PORT = process.env.PORT || 3000;
 
 if (!PROVIDER_BASE_URL || !PROVIDER_API_KEY) {
@@ -102,7 +106,61 @@ function requireLicense(req, res, next) {
   next();
 }
 
+function getPrivateKeyObject(privateKeyBase64) {
+  return crypto.createPrivateKey({
+    key: Buffer.from(privateKeyBase64, 'base64'),
+    format: 'der',
+    type: 'pkcs8',
+  });
+}
+
+/** Подписывает RequestCode приватным ключом — та же логика, что в license.js/issueLicenseKey. */
+function issueLicenseKey(requestCode, privateKeyBase64) {
+  const normalized = requestCode.trim().toUpperCase();
+  const privateKey = getPrivateKeyObject(privateKeyBase64);
+  const signature = crypto.sign(null, Buffer.from(normalized), privateKey);
+  const signatureB64url = signature.toString('base64url');
+  return `${normalized}#${signatureB64url}`;
+}
+
 app.get('/health', (req, res) => res.json({ ok: true }));
+
+/**
+ * Выдача лицензионного ключа MilaCLI+ по RequestCode покупателя.
+ * Доступно ТОЛЬКО тебе — требует заголовок X-Admin-Secret с ADMIN_SECRET_KEY.
+ * Приватный ключ живёт только здесь, на сервере — нигде в твоих локальных
+ * файлах или в CLI, который раздаётся пользователям, он не хранится.
+ *
+ * Использование (например, через curl или Termux):
+ *   curl -X POST https://mila-proxy-4jga.onrender.com/issue-key \
+ *     -H "X-Admin-Secret: твой_ADMIN_SECRET_KEY" \
+ *     -H "Content-Type: application/json" \
+ *     -d '{"requestCode":"4LZXS-DL8YZ"}'
+ */
+app.post('/issue-key', (req, res) => {
+  if (!MILA_LICENSE_PRIVATE_KEY) {
+    return res.status(500).json({ error: 'MILA_LICENSE_PRIVATE_KEY не задан на сервере.' });
+  }
+  if (!ADMIN_SECRET_KEY) {
+    return res.status(500).json({ error: 'ADMIN_SECRET_KEY не задан на сервере — эндпоинт отключён из соображений безопасности.' });
+  }
+  const providedSecret = req.header('x-admin-secret');
+  if (!providedSecret || providedSecret !== ADMIN_SECRET_KEY) {
+    return res.status(401).json({ error: 'Неверный или отсутствующий X-Admin-Secret.' });
+  }
+
+  const requestCode = req.body?.requestCode;
+  if (!requestCode || typeof requestCode !== 'string') {
+    return res.status(400).json({ error: 'Нужно передать requestCode в теле запроса.' });
+  }
+
+  try {
+    const activationKey = issueLicenseKey(requestCode, MILA_LICENSE_PRIVATE_KEY);
+    return res.json({ activationKey, requestCode: requestCode.trim().toUpperCase() });
+  } catch (err) {
+    return res.status(500).json({ error: `Ошибка генерации ключа: ${err.message}` });
+  }
+});
 
 /**
  * Проксирует любой путь под /v1/* к настоящему провайдеру, подставляя
